@@ -1,0 +1,278 @@
+diff --git a/drivers/phy/mediatek/phy-mtk-xsphy.c b/drivers/phy/mediatek/phy-mtk-xsphy.c
+index cc1d66954..87beade50 100644
+--- a/drivers/phy/mediatek/phy-mtk-xsphy.c
++++ b/drivers/phy/mediatek/phy-mtk-xsphy.c
+@@ -57,17 +57,44 @@
+ #define XSP_USBPHYACR5		((SSUSB_SIFSLV_U2PHY_COM) + 0x014)
+ #define P2A5_RG_HSTX_SRCAL_EN	BIT(15)
+ #define P2A5_RG_HSTX_SRCTRL		GENMASK(14, 12)
++#define P2A5_RG_U2_HS_100U_U3_EN	BIT(11)
+ 
+ #define XSP_USBPHYACR6		((SSUSB_SIFSLV_U2PHY_COM) + 0x018)
+ #define P2A6_RG_BC11_SW_EN	BIT(23)
+ #define P2A6_RG_OTG_VBUSCMP_EN	BIT(20)
+ 
++#define XSP_U2PHYACR4		((SSUSB_SIFSLV_U2PHY_COM) + 0x020)
++#define P2A4_RG_USB20_GPIO_CTL	BIT(9)
++#define P2A4_USB20_GPIO_MODE	BIT(8)
++
++#define XSP_U2PHYDTM0		((SSUSB_SIFSLV_U2PHY_COM) + 0x068)
++#define P2D0_FORCE_UART_EN	BIT(26)
++#define P2D0_FORCE_DATAIN	BIT(23)
++#define P2D0_FORCE_DM_PULLDOWN	BIT(21)
++#define P2D0_FORCE_DP_PULLDOWN	BIT(20)
++#define P2D0_FORCE_XCVRSEL	BIT(19)
++#define P2D0_FORCE_SUSPENDM	BIT(18)
++#define P2D0_FORCE_TERMSEL	BIT(17)
++#define P2D0_RG_DATAIN		GENMASK(13, 10)
++#define P2D0_RG_DMPULLDOWN	BIT(7)
++#define P2D0_RG_DPPULLDOWN	BIT(6)
++#define P2D0_RG_XCVRSEL		GENMASK(5, 4)
++#define P2D0_RG_SUSPENDM	BIT(3)
++#define P2D0_RG_TERMSEL		BIT(2)
++
+ #define XSP_U2PHYDTM1		((SSUSB_SIFSLV_U2PHY_COM) + 0x06C)
++#define P2D_RG_UART_EN		BIT(16)
++#define P2D_FORCE_VBUSVALID	BIT(13)
++#define P2D_FORCE_SESSEND	BIT(12)
++#define P2D_FORCE_AVALID	BIT(10)
+ #define P2D_FORCE_IDDIG		BIT(9)
++#define P2D_FORCE_IDPULLUP	BIT(8)
+ #define P2D_RG_VBUSVALID	BIT(5)
+ #define P2D_RG_SESSEND		BIT(4)
++#define P2D_RG_BVALID		BIT(3)
+ #define P2D_RG_AVALID		BIT(2)
+ #define P2D_RG_IDDIG		BIT(1)
++#define P2D_RG_IDPULLUP		BIT(0)
+ 
+ #define SSPXTP_PHYA_GLB_00		((SSPXTP_SIFSLV_PHYA_GLB) + 0x00)
+ #define RG_XTP_GLB_BIAS_INTR_CTRL		GENMASK(21, 16)
+@@ -181,6 +208,20 @@ static void u2_phy_instance_init(struct mtk_xsphy *xsphy,
+ {
+ 	void __iomem *pbase = inst->port_base;
+ 
++	/* Switch to USB function and clear bootloader/UART/suspend overrides */
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0,
++			   P2D0_FORCE_UART_EN | P2D0_FORCE_SUSPENDM |
++			   P2D0_FORCE_DATAIN | P2D0_FORCE_DM_PULLDOWN |
++			   P2D0_FORCE_DP_PULLDOWN | P2D0_FORCE_XCVRSEL |
++			   P2D0_FORCE_TERMSEL | P2D0_RG_DATAIN |
++			   P2D0_RG_DMPULLDOWN | P2D0_RG_DPPULLDOWN |
++			   P2D0_RG_XCVRSEL | P2D0_RG_SUSPENDM |
++			   P2D0_RG_TERMSEL);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYDTM1, P2D_RG_UART_EN);
++	mtk_phy_clear_bits(pbase + XSP_U2PHYACR4,
++			   P2A4_RG_USB20_GPIO_CTL | P2A4_USB20_GPIO_MODE);
++	mtk_phy_clear_bits(pbase + XSP_USBPHYACR5, P2A5_RG_U2_HS_100U_U3_EN);
++
+ 	/* DP/DM BC1.1 path Disable */
+ 	mtk_phy_clear_bits(pbase + XSP_USBPHYACR6, P2A6_RG_BC11_SW_EN);
+ 
+@@ -196,10 +237,18 @@ static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
+ 	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
+ 
+ 	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
+-			    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
+-			    P2D_RG_VBUSVALID | P2D_RG_AVALID);
+-
+-	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
++			    P2D_FORCE_IDPULLUP | P2D_FORCE_IDDIG | P2D_FORCE_AVALID |
++			    P2D_FORCE_SESSEND | P2D_FORCE_VBUSVALID |
++			    P2D_RG_VBUSVALID | P2D_RG_BVALID | P2D_RG_AVALID |
++			    P2D_RG_SESSEND | P2D_RG_IDDIG | P2D_RG_IDPULLUP,
++			    P2D_FORCE_IDPULLUP | P2D_FORCE_IDDIG | P2D_FORCE_AVALID |
++			    P2D_FORCE_SESSEND | P2D_FORCE_VBUSVALID |
++			    P2D_RG_VBUSVALID | P2D_RG_BVALID | P2D_RG_AVALID |
++			    P2D_RG_IDDIG | P2D_RG_IDPULLUP);
++
++	dev_info(xsphy->dev, "u2 phy(%d) power_on: DTM0=%#x DTM1=%#x\n",
++		 index, readl(pbase + XSP_U2PHYDTM0),
++		 readl(pbase + XSP_U2PHYDTM1));
+ }
+ 
+ static void u2_phy_instance_power_off(struct mtk_xsphy *xsphy,
+@@ -527,7 +576,12 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
+ 	xsphy->dev = dev;
+ 	platform_set_drvdata(pdev, xsphy);
+ 
+-	glb_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!of_device_is_compatible(np, "mediatek,mt6878-xsphy") &&
++	    of_property_match_string(np, "reg-names", "u2_port_base") < 0) {
++		glb_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	} else {
++		glb_res = NULL;
++	}
+ 	/* optional, may not exist if no u3 phys */
+ 	if (glb_res) {
+ 		/* get banks shared by multiple u3 phys */
+diff --git a/drivers/pmdomain/mediatek/Makefile b/drivers/pmdomain/mediatek/Makefile
+index b424f1ed8..11ad324cb 100644
+--- a/drivers/pmdomain/mediatek/Makefile
++++ b/drivers/pmdomain/mediatek/Makefile
+@@ -2,6 +2,7 @@
+ obj-$(CONFIG_MTK_MFG_PM_DOMAIN)		+= mtk-mfg-pmdomain.o
+ obj-$(CONFIG_MTK_SCPSYS)		+= mtk-scpsys.o
+ obj-$(CONFIG_MTK_SCPSYS_PM_DOMAINS) 	+= mtk-pm-domains.o
++obj-$(CONFIG_MTK_SCPSYS_PM_DOMAINS) 	+= mtk-mt6878-passthrough-pd.o
+ obj-$(CONFIG_AIROHA_CPU_PM_DOMAIN) 	+= airoha-cpu-pmdomain.o
+ 
+ ifeq ($(CONFIG_THUMB2_KERNEL)$(CONFIG_CC_IS_CLANG),yy)
+diff --git a/drivers/pmdomain/mediatek/mtk-mt6878-passthrough-pd.c b/drivers/pmdomain/mediatek/mtk-mt6878-passthrough-pd.c
+new file mode 100644
+index 000000000..dc653f982
+--- /dev/null
++++ b/drivers/pmdomain/mediatek/mtk-mt6878-passthrough-pd.c
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal always-on passthrough PM domain provider for stock MT6878 DTB.
++ * Allows peripherals referencing <&scpsys N> (e.g. usb0@11201000) to probe
++ * cleanly without deferring when full SCPSYS control is not yet available.
++ */
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/pm_domain.h>
++#include <linux/slab.h>
++
++#define MT6878_PASSTHROUGH_PD_COUNT 32
++
++static int mt6878_pd_noop(struct generic_pm_domain *genpd)
++{
++	return 0;
++}
++
++static int mt6878_passthrough_pd_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct genpd_onecell_data *data;
++	struct generic_pm_domain **domains;
++	int i, ret;
++
++	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
++
++	domains = devm_kcalloc(dev, MT6878_PASSTHROUGH_PD_COUNT,
++			       sizeof(*domains), GFP_KERNEL);
++	if (!domains)
++		return -ENOMEM;
++
++	for (i = 0; i < MT6878_PASSTHROUGH_PD_COUNT; i++) {
++		struct generic_pm_domain *pd;
++
++		pd = devm_kzalloc(dev, sizeof(*pd), GFP_KERNEL);
++		if (!pd)
++			return -ENOMEM;
++
++		pd->name = devm_kasprintf(dev, GFP_KERNEL, "mt6878-pd-%d", i);
++		if (!pd->name)
++			return -ENOMEM;
++
++		pd->power_on = mt6878_pd_noop;
++		pd->power_off = mt6878_pd_noop;
++		pd->flags = GENPD_FLAG_ALWAYS_ON;
++
++		ret = pm_genpd_init(pd, NULL, false);
++		if (ret)
++			return ret;
++
++		domains[i] = pd;
++	}
++
++	data->domains = domains;
++	data->num_domains = MT6878_PASSTHROUGH_PD_COUNT;
++
++	ret = of_genpd_add_provider_onecell(dev->of_node, data);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "registered %d always-on passthrough PM domains for mt6878-scpsys\n",
++		 MT6878_PASSTHROUGH_PD_COUNT);
++	return 0;
++}
++
++static const struct of_device_id mt6878_passthrough_pd_of_match[] = {
++	{ .compatible = "mediatek,mt6878-scpsys" },
++	{ /* sentinel */ }
++};
++
++static struct platform_driver mt6878_passthrough_pd_driver = {
++	.probe = mt6878_passthrough_pd_probe,
++	.driver = {
++		.name = "mt6878-passthrough-pd",
++		.of_match_table = mt6878_passthrough_pd_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(mt6878_passthrough_pd_driver);
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+index cc8a864db..a4e7dce90 100644
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -132,10 +132,12 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+ {
+ 	int ret = 0;
+ 
+-	ret = regulator_enable(ssusb->vusb33);
+-	if (ret) {
+-		dev_err(ssusb->dev, "failed to enable vusb33\n");
+-		goto vusb33_err;
++	if (ssusb->vusb33) {
++		ret = regulator_enable(ssusb->vusb33);
++		if (ret) {
++			dev_err(ssusb->dev, "failed to enable vusb33\n");
++			goto vusb33_err;
++		}
+ 	}
+ 
+ 	ret = clk_bulk_prepare_enable(BULK_CLKS_CNT, ssusb->clks);
+@@ -161,7 +163,8 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+ phy_init_err:
+ 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
+ clks_err:
+-	regulator_disable(ssusb->vusb33);
++	if (ssusb->vusb33)
++		regulator_disable(ssusb->vusb33);
+ vusb33_err:
+ 	return ret;
+ }
+@@ -169,7 +172,8 @@ static int ssusb_rscs_init(struct ssusb_mtk *ssusb)
+ static void ssusb_rscs_exit(struct ssusb_mtk *ssusb)
+ {
+ 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
+-	regulator_disable(ssusb->vusb33);
++	if (ssusb->vusb33)
++		regulator_disable(ssusb->vusb33);
+ 	ssusb_phy_power_off(ssusb);
+ 	ssusb_phy_exit(ssusb);
+ }
+@@ -224,10 +228,16 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+ 	int i;
+ 	int ret;
+ 
+-	ssusb->vusb33 = devm_regulator_get(dev, "vusb33");
++	ssusb->vusb33 = devm_regulator_get_optional(dev, "vusb33");
+ 	if (IS_ERR(ssusb->vusb33)) {
+-		dev_err(dev, "failed to get vusb33\n");
+-		return PTR_ERR(ssusb->vusb33);
++		if (IS_ENABLED(CONFIG_USB_MTU3_GADGET)) {
++			dev_warn(dev, "vusb33 unavailable (%ld), assuming bootloader always-on rail\n",
++				 PTR_ERR(ssusb->vusb33));
++			ssusb->vusb33 = NULL;
++		} else {
++			dev_err(dev, "failed to get vusb33\n");
++			return PTR_ERR(ssusb->vusb33);
++		}
+ 	}
+ 
+ 	clks[0].id = "sys_ck";
+@@ -270,6 +280,8 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
+ 	ssusb->dr_mode = usb_get_dr_mode(dev);
+ 	if (ssusb->dr_mode == USB_DR_MODE_UNKNOWN)
+ 		ssusb->dr_mode = USB_DR_MODE_OTG;
++	if (IS_ENABLED(CONFIG_USB_MTU3_GADGET))
++		ssusb->dr_mode = USB_DR_MODE_PERIPHERAL;
+ 
+ 	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
+ 

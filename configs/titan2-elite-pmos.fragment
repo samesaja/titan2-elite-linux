@@ -1,0 +1,29 @@
+# Minimal Kconfig fragment for Unihertz Titan 2 Elite (MT6878) on Linux 7.2
+CONFIG_LOCALVERSION="-titan2-elite-pmos"
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_INITRAMFS_SOURCE=""
+
+# SoC platform, clocks, pinctrl, EINT & proxy GPIOs
+CONFIG_PINCTRL_MT6878=y
+CONFIG_COMMON_CLK_MT6878=y
+CONFIG_GPIO_SHARED_PROXY=y
+
+# Buses (I2C / SPI)
+CONFIG_I2C_MT65XX=y
+CONFIG_SPI_MT65XX=y
+
+# USB gadget (ECM Ethernet + ACM serial) & PHYs
+CONFIG_PHY_MTK_XSPHY=y
+CONFIG_USB_MTU3=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_F_ACM=y
+CONFIG_USB_CONFIGFS_F_ECM=y
+
+# UFS storage (forced read-only at runtime in RAM-only bring-up mode)
+CONFIG_PHY_MTK_UFS=y
+CONFIG_SCSI_UFS_MEDIATEK=y
+
+# Display KMS & Input
+CONFIG_DRM_KMS_HELPER=y
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_INPUT_MT_SLOT=y

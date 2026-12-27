@@ -1,0 +1,44 @@
+# Build outputs & kernel artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+*.a
+*.so
+*.dwo
+*.symvers
+*.order
+Module.symvers
+modules.order
+.tmp_versions/
+.cache.mk
+
+# Binary images, rootfs archives, device trees & proprietary blobs
+*.img
+*.bin
+*.gz
+*.xz
+*.zst
+*.cpio
+*.tar
+*.tar.gz
+*.dtb
+*.dtbo
+*.apk
+
+# Local trees & private hardware data
+out/
+src/
+tools/apk.static
+tools/t2e-reboot-bootloader
+tools/t2e-display-test
+stock-*
+hwparam.json
+*.bak
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~

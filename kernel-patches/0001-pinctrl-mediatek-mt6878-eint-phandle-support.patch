@@ -1,0 +1,160 @@
+diff --git a/drivers/pinctrl/mediatek/mtk-eint.c b/drivers/pinctrl/mediatek/mtk-eint.c
+index 47ac92ea9..4e470bc4f 100644
+--- a/drivers/pinctrl/mediatek/mtk-eint.c
++++ b/drivers/pinctrl/mediatek/mtk-eint.c
+@@ -425,6 +425,9 @@ static void mtk_eint_irq_handler(struct irq_desc *desc)
+ 
+ int mtk_eint_do_suspend(struct mtk_eint *eint)
+ {
++	if (!eint || !eint->base)
++		return 0;
++
+ 	mtk_eint_chip_write_mask(eint, eint->wake_mask);
+ 
+ 	return 0;
+@@ -433,6 +436,9 @@ EXPORT_SYMBOL_GPL(mtk_eint_do_suspend);
+ 
+ int mtk_eint_do_resume(struct mtk_eint *eint)
+ {
++	if (!eint || !eint->base)
++		return 0;
++
+ 	mtk_eint_chip_write_mask(eint, eint->cur_mask);
+ 
+ 	return 0;
+@@ -445,13 +451,17 @@ int mtk_eint_set_debounce(struct mtk_eint *eint, unsigned long eint_num,
+ 	int virq, eint_offset;
+ 	unsigned int set_offset, bit, clr_bit, clr_offset, rst, i, unmask,
+ 		     dbnc;
+-	unsigned int inst = eint->pins[eint_num].instance;
+-	unsigned int idx = eint->pins[eint_num].index;
++	unsigned int inst;
++	unsigned int idx;
+ 	struct irq_data *d;
+ 
+-	if (!eint->hw->db_time)
++	if (!eint || !eint->pins || !eint->domain || !eint->hw ||
++	    !eint->hw->db_time || !eint->regs)
+ 		return -EOPNOTSUPP;
+ 
++	inst = eint->pins[eint_num].instance;
++	idx = eint->pins[eint_num].index;
++
+ 	virq = irq_find_mapping(eint->domain, eint_num);
+ 	eint_offset = (idx % 4) * 8;
+ 	d = irq_get_irq_data(virq);
+@@ -501,6 +511,9 @@ int mtk_eint_find_irq(struct mtk_eint *eint, unsigned long eint_n)
+ {
+ 	int irq;
+ 
++	if (!eint || !eint->domain)
++		return -EINVAL;
++
+ 	irq = irq_find_mapping(eint->domain, eint_n);
+ 	if (!irq)
+ 		return -EINVAL;
+diff --git a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
+index 4918d38ab..67007b8f4 100644
+--- a/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
++++ b/drivers/pinctrl/mediatek/pinctrl-mtk-common-v2.c
+@@ -368,7 +368,9 @@ static const struct mtk_eint_xt mtk_eint_xt = {
+ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
+ {
+ 	struct device_node *np = pdev->dev.of_node;
+-	int ret, i, j, count_reg_names;
++	struct device_node *eint_np = NULL;
++	struct device_node *map_np = np;
++	int ret, i, j, count_reg_names, start_idx;
+ 
+ 	if (!IS_ENABLED(CONFIG_EINT_MTK))
+ 		return 0;
+@@ -381,12 +383,26 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	count_reg_names = of_property_count_strings(np, "reg-names");
+-	if (count_reg_names < 0)
+-		return -EINVAL;
+-
+-	hw->eint->nbase = count_reg_names - (int)hw->soc->nbase_names;
+-	if (hw->eint->nbase <= 0)
+-		return -EINVAL;
++	start_idx = (int)hw->soc->nbase_names;
++	hw->eint->nbase = (count_reg_names >= 0) ? (count_reg_names - start_idx) : 0;
++
++	if (hw->eint->nbase <= 0) {
++		eint_np = of_parse_phandle(np, "mediatek,eint", 0);
++		if (!eint_np) {
++			ret = -EINVAL;
++			goto err_free_base;
++		}
++		count_reg_names = of_property_count_strings(eint_np, "reg-name");
++		if (count_reg_names < 0)
++			count_reg_names = of_property_count_strings(eint_np, "reg-names");
++		if (count_reg_names <= 0) {
++			ret = -EINVAL;
++			goto err_free_base;
++		}
++		map_np = eint_np;
++		start_idx = 0;
++		hw->eint->nbase = count_reg_names;
++	}
+ 
+ 	hw->eint->base = devm_kmalloc_array(&pdev->dev, hw->eint->nbase,
+ 					    sizeof(*hw->eint->base), GFP_KERNEL | __GFP_ZERO);
+@@ -395,15 +411,16 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
+ 		goto err_free_base;
+ 	}
+ 
+-	for (i = hw->soc->nbase_names, j = 0; i < count_reg_names; i++, j++) {
+-		hw->eint->base[j] = of_iomap(np, i);
+-		if (IS_ERR(hw->eint->base[j])) {
+-			ret = PTR_ERR(hw->eint->base[j]);
++	for (i = start_idx, j = 0; i < count_reg_names; i++, j++) {
++		hw->eint->base[j] = of_iomap(map_np, i);
++		if (!hw->eint->base[j] || IS_ERR(hw->eint->base[j])) {
++			ret = hw->eint->base[j] ? PTR_ERR(hw->eint->base[j]) : -ENOMEM;
++			hw->eint->base[j] = NULL;
+ 			goto err_free_eint;
+ 		}
+ 	}
+ 
+-	hw->eint->irq = irq_of_parse_and_map(np, 0);
++	hw->eint->irq = irq_of_parse_and_map(map_np, 0);
+ 	if (!hw->eint->irq) {
+ 		ret = -EINVAL;
+ 		goto err_free_eint;
+@@ -423,6 +440,9 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_free_eint;
+ 
++	dev_info(&pdev->dev, "EINT initialized from %pOF: nbase=%d irq=%d\n",
++		 map_np, hw->eint->nbase, hw->eint->irq);
++	of_node_put(eint_np);
+ 	return 0;
+ 
+ err_free_eint:
+@@ -432,6 +452,7 @@ int mtk_build_eint(struct mtk_pinctrl *hw, struct platform_device *pdev)
+ 	}
+ 	devm_kfree(hw->dev, hw->eint->base);
+ err_free_base:
++	of_node_put(eint_np);
+ 	devm_kfree(hw->dev, hw->eint);
+ 	hw->eint = NULL;
+ 	return ret;
+diff --git a/drivers/pinctrl/mediatek/pinctrl-paris.c b/drivers/pinctrl/mediatek/pinctrl-paris.c
+index 23f04b24f..9559c421e 100644
+--- a/drivers/pinctrl/mediatek/pinctrl-paris.c
++++ b/drivers/pinctrl/mediatek/pinctrl-paris.c
+@@ -1070,9 +1070,11 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
+ 		return err;
+ 
+ 	err = mtk_build_eint(hw, pdev);
+-	if (err)
++	if (err) {
++		hw->eint = NULL;
+ 		dev_warn(&pdev->dev,
+ 			 "Failed to add EINT, but pinctrl still can work\n");
++	}
+ 
+ 	/* Build gpiochip should be after pinctrl_enable is done */
+ 	err = mtk_build_gpiochip(hw);

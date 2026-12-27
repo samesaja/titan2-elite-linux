@@ -1,0 +1,479 @@
+diff --git a/platform-driver/native-keyboard-dev/keyboard/matrix-core.c b/platform-driver/native-keyboard-dev/keyboard/matrix-core.c
+index 8081e3d..458d77b 100644
+--- a/platform-driver/native-keyboard-dev/keyboard/matrix-core.c
++++ b/platform-driver/native-keyboard-dev/keyboard/matrix-core.c
+@@ -17,11 +17,28 @@
+ #define AW_DIRECTION 0x04U
+ #define AW_GPIO_MODE 0x12U
+ 
+-/* Input-major table: input ordinal * 7 + output ordinal. Literal Linux
+- * keycodes include stock vendor events 251/253/580 and stock aliases.
+- * ELF has a 64th CUT/137 record, unreachable with the reviewed 9x7 masks.
++/* Titan 2 Elite (G72BoardV1 / A72map) from stock aw9523_key.ko .data+0x180.
++ * Android-only vendor codes remapped to standard Linux evdev keys:
++ *   253 (AGUI_SYM) -> 29  (KEY_LEFTCTRL)
++ *   158 (BACK)     -> 1   (KEY_ESC)
++ *   580 (MENU)     -> 125 (KEY_LEFTMETA)
++ *   251 (FUNC3)    -> 100 (KEY_RIGHTALT)
++ *   222 (ALT)      -> 56  (KEY_LEFTALT)
+  */
+-static const unsigned short keycodes[TITAN2_MATRIX_KEYS] = {
++static const unsigned short keycodes_a72[TITAN2_MATRIX_KEYS] = {
++	24, 23, 46, 48, 33, 19, 59,      /* in=0: O, I, C, B, F, R, F1 */
++	14, 37, 45, 36, 32, 18, 22,      /* in=1: DEL, K, X, J, D, E, U */
++	38, 21, 44, 35, 31, 17, 37,      /* in=2: L, Y, Z, H, S, W, K */
++	25, 22, 57, 49, 30, 16, 33,      /* in=3: P, U, Space, N, A, Q, F */
++	28, 20, 47, 50, 34, 44, 45,      /* in=4: ENTER, T, V, M, G, Z, X */
++	102, 29, 1, 125, 68, 49, 50,     /* in=5: HOME, LEFTCTRL, ESC, LEFTMETA, F10, N, M */
++	100, 108, 103, 28, 87, 183, 56,  /* in=6: RIGHTALT, DOWN, UP, ENTER, F11, F13, LEFTALT */
++	54, 105, 106, 57, 115, 128, 129, /* in=7: RIGHTSHIFT, LEFT, RIGHT, Space, VOLUP, STOP, AGAIN */
++	56, 131, 132, 133, 134, 135, 136,/* in=8: LEFTALT, UNDO, FRONT, COPY, OPEN, PASTE, FIND */
++};
++
++/* Non-Elite Titan 2 (A71map) from stock aw9523_key.ko .data+0x680 (fallback). */
++static const unsigned short keycodes_a71[TITAN2_MATRIX_KEYS] = {
+ 	21, 20, 34, 35, 57, 48, 59,
+ 	22, 19, 33, 36, 47, 49, 22,
+ 	23, 18, 32, 37, 46, 50, 37,
+@@ -33,11 +50,25 @@ static const unsigned short keycodes[TITAN2_MATRIX_KEYS] = {
+ 	100, 131, 132, 133, 134, 135, 136,
+ };
+ 
++static bool use_a72_keymap = true;
++
++void titan2_matrix_set_a72(bool enable)
++{
++	use_a72_keymap = enable;
++}
++
++bool titan2_matrix_is_a72(void)
++{
++	return use_a72_keymap;
++}
++
+ unsigned int titan2_matrix_keycode(unsigned int input, unsigned int output)
+ {
++	const unsigned short *table = use_a72_keymap ? keycodes_a72 : keycodes_a71;
++
+ 	if (input >= TITAN2_MATRIX_INPUTS || output >= TITAN2_MATRIX_OUTPUTS)
+ 		return 0;
+-	return keycodes[input * TITAN2_MATRIX_OUTPUTS + output];
++	return table[input * TITAN2_MATRIX_OUTPUTS + output];
+ }
+ 
+ static bool any_pressed(const struct titan2_matrix *matrix)
+@@ -98,11 +129,6 @@ int titan2_matrix_enable_logical_keys(struct titan2_matrix *matrix)
+ 	return 0;
+ }
+ 
+-/* Snapshot-based logical lifetime: no persistent per-key counter to drift on
+- * a failed scan. Report at the first changed position of this literal code,
+- * but only if its complete old/new occupancy differs. The caller validates
+- * the entire sample before invoking this helper and serializes callbacks.
+- */
+ static bool logical_key_edge(const struct titan2_matrix *matrix,
+ 			     const unsigned short samples[TITAN2_MATRIX_OUTPUTS],
+ 			     unsigned int input, unsigned int output)
+@@ -146,11 +172,9 @@ int titan2_matrix_apply(struct titan2_matrix *matrix,
+ 	error = available(matrix);
+ 	if (error)
+ 		return error;
+-	/* Validate the entire transaction before changing state or reporting. */
+ 	for (output = 0; output < TITAN2_MATRIX_OUTPUTS; ++output)
+ 		if (samples[output] & ~TITAN2_MATRIX_INPUT_MASK)
+ 			return -EINVAL;
+-	/* Stock scan/report order is output first, then ascending input pin. */
+ 	for (output = 0; output < TITAN2_MATRIX_OUTPUTS; ++output) {
+ 		unsigned short changed = matrix->samples[output] ^ samples[output];
+ 
+@@ -211,9 +235,6 @@ int titan2_matrix_scan(struct titan2_matrix *matrix,
+ 	error = available(matrix);
+ 	if (error)
+ 		return error;
+-	/* These are read-only admission checks, not chip initialization. Never
+-	 * turn an LED into an output or drive a high latch into another output.
+-	 */
+ 	error = read_pair(matrix, AW_GPIO_MODE, &value);
+ 	if (error)
+ 		return error;
+@@ -242,7 +263,6 @@ int titan2_matrix_scan(struct titan2_matrix *matrix,
+ 		}
+ 		direction |= TITAN2_MATRIX_OUTPUT_MASK;
+ 		direction &= (unsigned short)~(1U << (output + 9U));
+-		/* A failed/short write can still change hardware. Restore even then. */
+ 		touched = true;
+ 		error = write_direction(matrix, direction);
+ 		if (error)
+@@ -284,7 +304,6 @@ static void logical_key_stop(struct titan2_matrix *matrix)
+ 
+ 	for (output = 0; output < TITAN2_MATRIX_OUTPUTS; ++output)
+ 		released[output] = TITAN2_MATRIX_INPUT_MASK;
+-	/* Keep the whole old snapshot intact until every edge is decided. */
+ 	for (output = 0; output < TITAN2_MATRIX_OUTPUTS; ++output)
+ 		for (input = 0; input < TITAN2_MATRIX_INPUTS; ++input)
+ 			if (!(matrix->samples[output] & (1U << input)) &&
+diff --git a/platform-driver/native-keyboard-dev/keyboard/matrix-core.h b/platform-driver/native-keyboard-dev/keyboard/matrix-core.h
+index d6dbee6..6bbed36 100644
+--- a/platform-driver/native-keyboard-dev/keyboard/matrix-core.h
++++ b/platform-driver/native-keyboard-dev/keyboard/matrix-core.h
+@@ -8,7 +8,7 @@
+ #include <stdbool.h>
+ #endif
+ 
+-/* Recovered from the hash-pinned Titan 2 aw9523_key ELF; see
++/* Recovered from the hash-pinned Titan 2 / Titan 2 Elite aw9523_key ELF; see
+  * recovered-contract.json. This component is not an I2C/kernel driver.
+  */
+ #define TITAN2_MATRIX_INPUTS 9U
+@@ -53,6 +53,10 @@ struct titan2_matrix {
+ 	bool logical_keys;
+ };
+ 
++/* Select keymap table: true = Titan 2 Elite (A72map, default), false = A71map. */
++void titan2_matrix_set_a72(bool enable);
++bool titan2_matrix_is_a72(void);
++
+ /* Construction only; it must not be used to bypass a fault/terminal stop. */
+ int titan2_matrix_init(struct titan2_matrix *matrix,
+ 		       const struct titan2_matrix_io *io);
+@@ -68,31 +72,17 @@ int titan2_matrix_enable_logical_keys(struct titan2_matrix *matrix);
+  * Verify GPIO mode, low output latches and input directions before scanning.
+  * Temporarily drive one of pins 9..15 low; keep the others high impedance;
+  * read pins 0..8. Restore the entry direction before publishing any event.
+- * Reset, supply, chip initialization, interrupt masks, timers, display
+- * notifier, LED control and resource lifetime belong to a future adapter.
+  */
+ int titan2_matrix_scan(struct titan2_matrix *matrix,
+ 		       struct titan2_matrix_result *result);
+ 
+-/* Complete synthetic/electrical sample replay, one 9-bit word per output.
+- * Init preserves stock positional reporting, including duplicate keycodes.
+- * Explicit logical-key mode aggregates only occupancy of literal keycodes.
+- * Neither mode invents Fn translation, ghost suppression or debounce.
+- */
++/* Complete synthetic/electrical sample replay, one 9-bit word per output. */
+ int titan2_matrix_apply(struct titan2_matrix *matrix,
+ 			const unsigned short samples[TITAN2_MATRIX_OUTPUTS],
+ 			struct titan2_matrix_result *result);
+-
+-/* Pause preserves reported holds. Resume requires a complete fresh scan,
+- * allowing releases during sleep to be reconciled without duplicate presses.
+- * Neither operation changes hardware or pretends to provide system wake.
+- */
+ void titan2_matrix_pause(struct titan2_matrix *matrix);
+ void titan2_matrix_resume(struct titan2_matrix *matrix);
+-/* Caller must quiesce IRQ/work/notifier activity before releasing resources.
+- * Stop releases reported positions (or logical keys in opt-in mode) once and
+- * is terminal, even while paused or faulted.
+- */
++/* Terminal teardown; emits release edges for pressed keys and latches stopped. */
+ void titan2_matrix_stop(struct titan2_matrix *matrix);
+ 
+-#endif
++#endif /* TITAN2_AW9523_MATRIX_CORE_H */
+diff --git a/platform-driver/native-keyboard-dev/keyboard/test_matrix_a72.c b/platform-driver/native-keyboard-dev/keyboard/test_matrix_a72.c
+new file mode 100644
+index 0000000..27c3aed
+--- /dev/null
++++ b/platform-driver/native-keyboard-dev/keyboard/test_matrix_a72.c
+@@ -0,0 +1,159 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "matrix-core.h"
++
++struct ev {
++	unsigned int type;
++	unsigned int code;
++	int value;
++};
++
++struct ctx {
++	struct ev events[32];
++	unsigned int count;
++};
++
++static int dummy_read(void *context, unsigned char reg, unsigned char bytes[2])
++{
++	(void)context;
++	(void)reg;
++	bytes[0] = 0xff;
++	bytes[1] = 0xff;
++	return 2;
++}
++
++static int dummy_write(void *context, const unsigned char bytes[3])
++{
++	(void)context;
++	(void)bytes;
++	return 3;
++}
++
++static void record_ev(void *context, unsigned int type, unsigned int code, int value)
++{
++	struct ctx *c = context;
++
++	assert(c->count < 32);
++	c->events[c->count].type = type;
++	c->events[c->count].code = code;
++	c->events[c->count].value = value;
++	c->count++;
++}
++
++int main(void)
++{
++	struct ctx c;
++	struct titan2_matrix m;
++	struct titan2_matrix_io io = {
++		.context = &c,
++		.read_pair = dummy_read,
++		.write_pair = dummy_write,
++		.event = record_ev,
++	};
++	struct titan2_matrix_result res;
++	unsigned short samples[TITAN2_MATRIX_OUTPUTS];
++	unsigned int i, o;
++
++	/* 1. Default is A72 (Titan 2 Elite) */
++	assert(titan2_matrix_is_a72());
++	/* Spot-check A72 stock aw9523_key.ko .data+0x180 coordinates */
++	assert(titan2_matrix_keycode(0, 0) == 24);  /* O */
++	assert(titan2_matrix_keycode(0, 1) == 23);  /* I */
++	assert(titan2_matrix_keycode(0, 2) == 46);  /* C */
++	assert(titan2_matrix_keycode(0, 3) == 48);  /* B */
++	assert(titan2_matrix_keycode(0, 4) == 33);  /* F */
++	assert(titan2_matrix_keycode(0, 5) == 19);  /* R */
++	assert(titan2_matrix_keycode(1, 0) == 14);  /* DEL */
++	assert(titan2_matrix_keycode(2, 5) == 17);  /* W */
++	assert(titan2_matrix_keycode(3, 0) == 25);  /* P */
++	assert(titan2_matrix_keycode(3, 2) == 57);  /* Space */
++	assert(titan2_matrix_keycode(3, 4) == 30);  /* A */
++	assert(titan2_matrix_keycode(3, 5) == 16);  /* Q */
++	assert(titan2_matrix_keycode(4, 0) == 28);  /* ENTER */
++	assert(titan2_matrix_keycode(4, 1) == 20);  /* T */
++	assert(titan2_matrix_keycode(5, 0) == 102); /* HOME */
++	assert(titan2_matrix_keycode(5, 1) == 29);  /* LEFTCTRL (remapped from 253) */
++	assert(titan2_matrix_keycode(5, 2) == 1);   /* ESC (remapped from 158) */
++	assert(titan2_matrix_keycode(5, 3) == 125); /* LEFTMETA (remapped from 580) */
++	assert(titan2_matrix_keycode(6, 0) == 100); /* RIGHTALT (remapped from 251) */
++	assert(titan2_matrix_keycode(6, 6) == 56);  /* LEFTALT (remapped from 222) */
++	assert(titan2_matrix_keycode(7, 0) == 54);  /* RIGHTSHIFT */
++	assert(titan2_matrix_keycode(8, 0) == 56);  /* LEFTALT */
++
++	/* Verify out-of-bounds returns 0 */
++	assert(titan2_matrix_keycode(9, 0) == 0);
++	assert(titan2_matrix_keycode(0, 7) == 0);
++
++	/* Verify all 26 letters A..Z exist in A72 map */
++	{
++		unsigned int letters[] = {
++			16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
++			30, 31, 32, 33, 34, 35, 36, 37, 38,
++			44, 45, 46, 47, 48, 49, 50
++		};
++		unsigned int k;
++
++		for (k = 0; k < sizeof(letters) / sizeof(letters[0]); ++k) {
++			bool found = false;
++
++			for (i = 0; i < TITAN2_MATRIX_INPUTS && !found; ++i)
++				for (o = 0; o < TITAN2_MATRIX_OUTPUTS; ++o)
++					if (titan2_matrix_keycode(i, o) == letters[k]) {
++						found = true;
++						break;
++					}
++			assert(found);
++		}
++	}
++
++	/* 2. Verify A71 fallback */
++	titan2_matrix_set_a72(false);
++	assert(!titan2_matrix_is_a72());
++	assert(titan2_matrix_keycode(0, 0) == 21); /* Y */
++	assert(titan2_matrix_keycode(5, 0) == 42); /* SHIFT-L */
++	titan2_matrix_set_a72(true);
++	assert(titan2_matrix_is_a72());
++
++	/* 3. Press & release with logical_keys dedup (two Space positions: (3,2) and (7,3)) */
++	memset(&c, 0, sizeof(c));
++	assert(titan2_matrix_init(&m, &io) == 0);
++	assert(titan2_matrix_enable_logical_keys(&m) == 0);
++	for (o = 0; o < TITAN2_MATRIX_OUTPUTS; ++o)
++		samples[o] = TITAN2_MATRIX_INPUT_MASK;
++
++	/* Press first Space (in=3, out=2) */
++	samples[2] &= (unsigned short)~(1U << 3);
++	assert(titan2_matrix_apply(&m, samples, &res) == 0);
++	assert(c.count == 2 && c.events[0].type == 1 &&
++	       c.events[0].code == 57 && c.events[0].value == 1);
++
++	/* Also press second Space (in=7, out=3) -> deduplicated, no extra event */
++	samples[3] &= (unsigned short)~(1U << 7);
++	assert(titan2_matrix_apply(&m, samples, &res) == 0);
++	assert(c.count == 2);
++
++	/* Release first Space while second still held -> no release event yet */
++	samples[2] |= (unsigned short)(1U << 3);
++	assert(titan2_matrix_apply(&m, samples, &res) == 0);
++	assert(c.count == 2);
++
++	/* Release second Space -> now emit release */
++	samples[3] |= (unsigned short)(1U << 7);
++	assert(titan2_matrix_apply(&m, samples, &res) == 0);
++	assert(c.count == 4 && c.events[2].type == 1 &&
++	       c.events[2].code == 57 && c.events[2].value == 0);
++
++	/* 4. Press 'Q' (in=3, out=5) and verify titan2_matrix_stop releases it */
++	memset(&c, 0, sizeof(c));
++	samples[5] &= (unsigned short)~(1U << 3);
++	assert(titan2_matrix_apply(&m, samples, &res) == 0);
++	assert(c.count == 2 && c.events[0].code == 16 && c.events[0].value == 1);
++	titan2_matrix_stop(&m);
++	assert(c.count == 4 && c.events[2].code == 16 && c.events[2].value == 0);
++
++	puts("test_matrix_a72: ALL 4 CASES PASSED");
++	return 0;
++}
+diff --git a/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c b/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
+index 94cbe71..46c7cbd 100644
+--- a/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
++++ b/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
+@@ -14,6 +14,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/kstrtox.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/pm.h>
+@@ -27,6 +28,14 @@
+ #define TITAN2_KEYBOARD_TAP_MS 300
+ #define TITAN2_KEYBOARD_CHORD_MS 150
+ 
++static bool a72_keymap = true;
++module_param(a72_keymap, bool, 0644);
++MODULE_PARM_DESC(a72_keymap, "Use Titan 2 Elite A72 keymap (default: true; false = A71 fallback)");
++
++static bool debug_keys;
++module_param(debug_keys, bool, 0644);
++MODULE_PARM_DESC(debug_keys, "Log keycode/value events via dev_info_ratelimited");
++
+ struct titan2_keyboard_device {
+ 	struct i2c_client *client;
+ 	struct input_dev *input;
+@@ -93,49 +102,15 @@ static void titan2_keyboard_delay(void *context, unsigned int microseconds)
+ 	usleep_range(microseconds, microseconds + 100);
+ }
+ 
+-static void titan2_keyboard_click(struct input_dev *input, unsigned int key)
+-{
+-	input_event(input, EV_KEY, key, 1);
+-	input_event(input, EV_SYN, SYN_REPORT, 0);
+-	input_event(input, EV_KEY, key, 0);
+-	input_event(input, EV_SYN, SYN_REPORT, 0);
+-}
+-
+-/*
+- * Lomiri has no recent-apps or home key, only chords. Recent is Super and Fn is Alt, so holding
+- * them still works for the launcher and for chords. A short tap with no other key gives what the
+- * key means on stock: Recent opens the app spread (Super+W), Fn opens the app drawer (Super+A).
+- */
+ static void titan2_keyboard_event(void *context, unsigned int type,
+ 				  unsigned int code, int value)
+ {
+ 	struct titan2_keyboard_device *keyboard = context;
+-	struct input_dev *input = keyboard->input;
+-	bool tap = false;
+-
+-	if (type == EV_KEY && value) {
+-		keyboard->tap_key = code == KEY_LEFTMETA || code == KEY_LEFTALT ? code : 0;
+-		keyboard->tap_deadline = jiffies + msecs_to_jiffies(TITAN2_KEYBOARD_TAP_MS);
+-	} else if (type == EV_KEY) {
+-		tap = code == keyboard->tap_key && time_before(jiffies, keyboard->tap_deadline);
+-		keyboard->tap_key = 0;
+-	}
+-	/* Super is still down here, so this is the chord. */
+-	if (tap && code == KEY_LEFTMETA)
+-		titan2_keyboard_click(input, KEY_W);
+-	input_event(input, type, code, value);
+-	if (tap && code == KEY_LEFTALT) {
+-		input_event(input, EV_SYN, SYN_REPORT, 0);
+-		input_event(input, EV_KEY, KEY_LEFTMETA, 1);
+-		input_event(input, EV_SYN, SYN_REPORT, 0);
+-		titan2_keyboard_click(input, KEY_A);
+-		/*
+-		 * The launcher opens its drawer on a timer, and releasing Super
+-		 * earlier cancels it.
+-		 */
+-		msleep(TITAN2_KEYBOARD_CHORD_MS);
+-		input_event(input, EV_KEY, KEY_LEFTMETA, 0);
+-	}
++
++	if (debug_keys && type == EV_KEY)
++		dev_info_ratelimited(&keyboard->client->dev,
++				     "key code=%u val=%d\n", code, value);
++	input_event(keyboard->input, type, code, value);
+ }
+ 
+ /* Linux input PM/reset can release its key bitmap independently of our
+@@ -379,11 +354,13 @@ static int titan2_keyboard_board(struct i2c_client *client)
+ 	if (client->addr != 0x58 || !controller ||
+ 	    !titan2_node_is_at_path(controller->of_node, "/soc/i2c@11e01000"))
+ 		return -ENODEV;
+-	node = of_find_node_by_path(TITAN2_KEYBOARD_NODE);
+-	if (!node)
+-		return -ENODEV;
+-	device_set_node(&client->dev, of_fwnode_handle(node));
+-	of_node_put(node);
++	if (!client->dev.of_node) {
++		node = of_find_node_by_path(TITAN2_KEYBOARD_NODE);
++		if (!node)
++			return -ENODEV;
++		device_set_node(&client->dev, of_fwnode_handle(node));
++		of_node_put(node);
++	}
+ 	return 0;
+ }
+ 
+@@ -426,6 +403,8 @@ static int titan2_keyboard_probe(struct i2c_client *client)
+ 	keyboard->input->id.bustype = BUS_I2C;
+ 	keyboard->input->id.vendor = 0x2533;
+ 	keyboard->input->id.product = 0x2533;
++	/* Select Titan 2 Elite (A72) or non-Elite (A71) matrix before caps. */
++	titan2_matrix_set_a72(a72_keymap);
+ 	/* The input core owns repeat timing; matrix polls report edges only. */
+ 	__set_bit(EV_REP, keyboard->input->evbit);
+ 	for (input = 0; input < TITAN2_MATRIX_INPUTS; ++input)
+@@ -478,6 +457,9 @@ static int titan2_keyboard_probe(struct i2c_client *client)
+ 	ret = titan2_keyboard_activate_locked(keyboard);
+ 	mutex_unlock(&keyboard->lock);
+ 	mutex_unlock(&keyboard->transition_lock);
++	if (!ret)
++		dev_info(&client->dev, "TitanKey ready (keymap=%s)\n",
++			 titan2_matrix_is_a72() ? "A72" : "A71");
+ 	return ret;
+ }
+ 
+@@ -510,6 +492,12 @@ static const struct dev_pm_ops titan2_keyboard_pm = {
+ 	.restore = titan2_keyboard_resume,
+ };
+ 
++static const struct of_device_id titan2_keyboard_of_match[] = {
++	{ .compatible = "awinic,aw9523b" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, titan2_keyboard_of_match);
++
+ static const struct i2c_device_id titan2_keyboard_id[] = {
+ 	{"titan2-aw9523"},
+ 	{}
+@@ -521,6 +509,7 @@ static struct i2c_driver titan2_keyboard_driver = {
+ 	.shutdown = titan2_keyboard_shutdown,
+ 	.driver = {
+ 		.name = "titan2-keyboard",
++		.of_match_table = titan2_keyboard_of_match,
+ 		.dev_groups = titan2_keyboard_groups,
+ 		.pm = &titan2_keyboard_pm,
+ 	},

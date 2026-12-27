@@ -1,0 +1,7 @@
+# Upstream base: https://github.com/MT6878-Mainline/linux.git
+# Base commit:   12f2e9f040d0049f3f5ce5a7e53bf5ef27b46422
+0001-pinctrl-mediatek-mt6878-eint-phandle-support.patch
+0002-clk-mediatek-mt6878-fix-orphan-clock-parents.patch
+0003-ufs-mediatek-inherited-regulator-and-phy-guards.patch
+0004-usb-mtu3-xsphy-and-mt6878-passthrough-pmdomain.patch
+0005-i2c-spi-mediatek-mt6878-bringup-fixes.patch

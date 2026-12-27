@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run host unit tests (ASan + UBSan)
+        run: |
+          make -C drivers/titan2-elite-ft3383 test
+          make -C drivers/titan2-elite-touchpad test
+
+      - name: Check shell and Python script syntax
+        run: |
+          sh -n scripts/build_initramfs.sh
+          sh -n scripts/build_pmos_weston_rootfs.sh
+          python3 -m py_compile scripts/pack_boot_v4.py
+
+      - name: Validate patch series
+        run: |
+          test -s kernel-patches/SERIES
+          for p in kernel-patches/*.patch patches/titan2-linux/*.patch; do
+            echo "Checking $p"
+            test -s "$p"
+            grep -q "^diff --git " "$p"
+            grep -q "^@@ " "$p"
+          done
+
+      - name: Clean-room & privacy hygiene gate
+        run: |
+          BAD_FILES=$(git ls-files | grep -E '\.(ko|o|img|dtb|dtbo|tar\.gz|cpio)$' || true)
+          if [ -n "$BAD_FILES" ]; then
+            echo "Forbidden binary artifacts tracked:"
+            echo "$BAD_FILES"
+            exit 1
+          fi
+          if git grep -nE '(/home/samesaja|samdhito|TITAN2000|147147|10\.10\.71|apartmentspecialists|"meid"|"socid")' -- . ':(exclude).github/workflows/ci.yml'; then
+            echo "Sensitive or machine-specific string detected!"
+            exit 1
+          fi
+          echo "CLEAN_ROOM_AND_PRIVACY_GATE_OK"
