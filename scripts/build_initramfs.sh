@@ -18,7 +18,7 @@ chmod 0755 "$ROOT/bin/busybox"
 for app in sh ash mount umount mkdir rmdir mknod ln ls cat echo dmesg insmod rmmod lsmod \
            ip ifconfig nc blockdev sleep reboot poweroff halt grep awk sed \
            find head tail ps top vi stty setsid cttyhack getty cp mv rm chmod chown \
-           readlink basename dirname wc tr cut sort uniq uname date id kill tee dd sync switch_root tar gunzip gzip zcat chroot mountpoint pkill killall; do
+           readlink basename dirname wc tr cut sort uniq uname date id kill tee dd sync switch_root tar gunzip gzip zcat chroot mountpoint pkill killall touch; do
   ln -sf /bin/busybox "$ROOT/bin/$app"
 done
 

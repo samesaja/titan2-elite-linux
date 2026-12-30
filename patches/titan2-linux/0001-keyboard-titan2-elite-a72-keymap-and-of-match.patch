@@ -1,5 +1,18 @@
+diff --git a/platform-driver/native-keyboard-dev/keyboard/control-core.h b/platform-driver/native-keyboard-dev/keyboard/control-core.h
+index 68f471b..250ae4e 100644
+--- a/platform-driver/native-keyboard-dev/keyboard/control-core.h
++++ b/platform-driver/native-keyboard-dev/keyboard/control-core.h
+@@ -25,7 +25,7 @@ struct titan2_keyboard_io {
+ 
+ enum titan2_keyboard_wait {
+ 	TITAN2_KEYBOARD_WAIT_IRQ = 0,
+-	TITAN2_KEYBOARD_POLL_US = 50,
++	TITAN2_KEYBOARD_POLL_US = 10000,
+ 	TITAN2_KEYBOARD_IRQ_DELAY_US = 1000,
+ };
+ 
 diff --git a/platform-driver/native-keyboard-dev/keyboard/matrix-core.c b/platform-driver/native-keyboard-dev/keyboard/matrix-core.c
-index 8081e3d..458d77b 100644
+index 8081e3d..274dd54 100644
 --- a/platform-driver/native-keyboard-dev/keyboard/matrix-core.c
 +++ b/platform-driver/native-keyboard-dev/keyboard/matrix-core.c
 @@ -17,11 +17,28 @@
@@ -96,15 +109,28 @@ index 8081e3d..458d77b 100644
  	error = read_pair(matrix, AW_GPIO_MODE, &value);
  	if (error)
  		return error;
-@@ -242,7 +263,6 @@ int titan2_matrix_scan(struct titan2_matrix *matrix,
- 		}
- 		direction |= TITAN2_MATRIX_OUTPUT_MASK;
- 		direction &= (unsigned short)~(1U << (output + 9U));
+@@ -232,17 +253,9 @@ int titan2_matrix_scan(struct titan2_matrix *matrix,
+ 		return -EINVAL;
+ 
+ 	for (output = 0; output < TITAN2_MATRIX_OUTPUTS; ++output) {
+-		error = read_pair(matrix, AW_DIRECTION, &direction);
+-		if (error)
+-			break;
+-		if ((direction & TITAN2_MATRIX_INPUT_MASK) !=
+-		    TITAN2_MATRIX_INPUT_MASK) {
+-			error = -EIO;
+-			break;
+-		}
+-		direction |= TITAN2_MATRIX_OUTPUT_MASK;
+-		direction &= (unsigned short)~(1U << (output + 9U));
 -		/* A failed/short write can still change hardware. Restore even then. */
++		direction = (unsigned short)((entry_direction |
++					      TITAN2_MATRIX_OUTPUT_MASK) &
++					     ~(1U << (output + 9U)));
  		touched = true;
  		error = write_direction(matrix, direction);
  		if (error)
-@@ -284,7 +304,6 @@ static void logical_key_stop(struct titan2_matrix *matrix)
+@@ -284,7 +297,6 @@ static void logical_key_stop(struct titan2_matrix *matrix)
  
  	for (output = 0; output < TITAN2_MATRIX_OUTPUTS; ++output)
  		released[output] = TITAN2_MATRIX_INPUT_MASK;
@@ -171,6 +197,292 @@ index d6dbee6..6bbed36 100644
  
 -#endif
 +#endif /* TITAN2_AW9523_MATRIX_CORE_H */
+diff --git a/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c b/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
+index 94cbe71..e7e0df9 100644
+--- a/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
++++ b/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
+@@ -14,9 +14,11 @@
+ #include <linux/interrupt.h>
+ #include <linux/kstrtox.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/pm.h>
++#include <linux/pm_qos.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/sysfs.h>
+ #include <linux/workqueue.h>
+@@ -27,6 +29,22 @@
+ #define TITAN2_KEYBOARD_TAP_MS 300
+ #define TITAN2_KEYBOARD_CHORD_MS 150
+ 
++static bool a72_keymap = true;
++module_param(a72_keymap, bool, 0644);
++MODULE_PARM_DESC(a72_keymap, "Use Titan 2 Elite A72 keymap (default: true; false = A71 fallback)");
++
++static bool debug_keys;
++module_param(debug_keys, bool, 0644);
++MODULE_PARM_DESC(debug_keys, "Log keycode/value events via dev_info_ratelimited");
++
++static unsigned int poll_us = TITAN2_KEYBOARD_POLL_US;
++module_param(poll_us, uint, 0644);
++MODULE_PARM_DESC(poll_us, "Held-key scan interval in microseconds (1000..50000, default 10000)");
++
++static unsigned int irq_delay_us = TITAN2_KEYBOARD_IRQ_DELAY_US;
++module_param(irq_delay_us, uint, 0644);
++MODULE_PARM_DESC(irq_delay_us, "IRQ-to-scan debounce delay in microseconds (0..20000, default 1000)");
++
+ struct titan2_keyboard_device {
+ 	struct i2c_client *client;
+ 	struct input_dev *input;
+@@ -40,6 +58,9 @@ struct titan2_keyboard_device {
+ 	struct mutex stop_lock;
+ 	struct work_struct work;
+ 	struct hrtimer timer;
++	struct pm_qos_request latency_qos;
++	bool latency_qos_added;
++	bool latency_qos_active;
+ 	int irq;
+ 	bool irq_enabled;
+ 	bool scan_allowed;
+@@ -93,49 +114,15 @@ static void titan2_keyboard_delay(void *context, unsigned int microseconds)
+ 	usleep_range(microseconds, microseconds + 100);
+ }
+ 
+-static void titan2_keyboard_click(struct input_dev *input, unsigned int key)
+-{
+-	input_event(input, EV_KEY, key, 1);
+-	input_event(input, EV_SYN, SYN_REPORT, 0);
+-	input_event(input, EV_KEY, key, 0);
+-	input_event(input, EV_SYN, SYN_REPORT, 0);
+-}
+-
+-/*
+- * Lomiri has no recent-apps or home key, only chords. Recent is Super and Fn is Alt, so holding
+- * them still works for the launcher and for chords. A short tap with no other key gives what the
+- * key means on stock: Recent opens the app spread (Super+W), Fn opens the app drawer (Super+A).
+- */
+ static void titan2_keyboard_event(void *context, unsigned int type,
+ 				  unsigned int code, int value)
+ {
+ 	struct titan2_keyboard_device *keyboard = context;
+-	struct input_dev *input = keyboard->input;
+-	bool tap = false;
+-
+-	if (type == EV_KEY && value) {
+-		keyboard->tap_key = code == KEY_LEFTMETA || code == KEY_LEFTALT ? code : 0;
+-		keyboard->tap_deadline = jiffies + msecs_to_jiffies(TITAN2_KEYBOARD_TAP_MS);
+-	} else if (type == EV_KEY) {
+-		tap = code == keyboard->tap_key && time_before(jiffies, keyboard->tap_deadline);
+-		keyboard->tap_key = 0;
+-	}
+-	/* Super is still down here, so this is the chord. */
+-	if (tap && code == KEY_LEFTMETA)
+-		titan2_keyboard_click(input, KEY_W);
+-	input_event(input, type, code, value);
+-	if (tap && code == KEY_LEFTALT) {
+-		input_event(input, EV_SYN, SYN_REPORT, 0);
+-		input_event(input, EV_KEY, KEY_LEFTMETA, 1);
+-		input_event(input, EV_SYN, SYN_REPORT, 0);
+-		titan2_keyboard_click(input, KEY_A);
+-		/*
+-		 * The launcher opens its drawer on a timer, and releasing Super
+-		 * earlier cancels it.
+-		 */
+-		msleep(TITAN2_KEYBOARD_CHORD_MS);
+-		input_event(input, EV_KEY, KEY_LEFTMETA, 0);
+-	}
++
++	if (debug_keys && type == EV_KEY)
++		dev_info_ratelimited(&keyboard->client->dev,
++				     "key code=%u val=%d\n", code, value);
++	input_event(keyboard->input, type, code, value);
+ }
+ 
+ /* Linux input PM/reset can release its key bitmap independently of our
+@@ -161,6 +148,16 @@ static void titan2_keyboard_reconcile_input_locked(struct titan2_keyboard_device
+ 		input_event(keyboard->input, EV_SYN, SYN_REPORT, 0);
+ }
+ 
++static void titan2_keyboard_set_qos_locked(struct titan2_keyboard_device *keyboard,
++					   bool active)
++{
++	if (!keyboard->latency_qos_added || keyboard->latency_qos_active == active)
++		return;
++	keyboard->latency_qos_active = active;
++	cpu_latency_qos_update_request(&keyboard->latency_qos,
++				       active ? 40 : PM_QOS_DEFAULT_VALUE);
++}
++
+ static void titan2_keyboard_disable_irq_locked(struct titan2_keyboard_device *keyboard)
+ {
+ 	WRITE_ONCE(keyboard->scan_allowed, false);
+@@ -175,6 +172,7 @@ static void titan2_keyboard_error_locked(struct titan2_keyboard_device *keyboard
+ 					 const struct titan2_keyboard_result *result)
+ {
+ 	titan2_keyboard_disable_irq_locked(keyboard);
++	titan2_keyboard_set_qos_locked(keyboard, false);
+ 	dev_err(&keyboard->client->dev,
+ 		"keyboard stopped after error %d (restore %d, power cleanup %d)\n",
+ 		error, result->matrix.cleanup_error, result->cleanup_error);
+@@ -183,9 +181,19 @@ static void titan2_keyboard_error_locked(struct titan2_keyboard_device *keyboard
+ static void titan2_keyboard_schedule_locked(struct titan2_keyboard_device *keyboard,
+ 					    enum titan2_keyboard_wait wait)
+ {
+-	if (wait != TITAN2_KEYBOARD_WAIT_IRQ && keyboard->scan_allowed)
+-		hrtimer_start(&keyboard->timer, ns_to_ktime((u64)wait * 1000),
+-			      HRTIMER_MODE_REL);
++	u64 delay_us;
++
++	if (wait == TITAN2_KEYBOARD_WAIT_IRQ || !keyboard->scan_allowed)
++		return;
++	if (wait == TITAN2_KEYBOARD_POLL_US) {
++		delay_us = clamp_t(unsigned int, poll_us, 1000U, 50000U);
++	} else if (wait == TITAN2_KEYBOARD_IRQ_DELAY_US) {
++		delay_us = clamp_t(unsigned int, irq_delay_us, 0U, 20000U);
++	} else {
++		delay_us = wait;
++	}
++	hrtimer_start(&keyboard->timer, ns_to_ktime(delay_us * 1000ULL),
++		      HRTIMER_MODE_REL);
+ }
+ 
+ static void titan2_keyboard_work(struct work_struct *work)
+@@ -198,11 +206,14 @@ static void titan2_keyboard_work(struct work_struct *work)
+ 	mutex_lock(&keyboard->lock);
+ 	if (!keyboard->scan_allowed || keyboard->stopping)
+ 		goto unlock;
++	titan2_keyboard_set_qos_locked(keyboard, true);
+ 	ret = titan2_keyboard_step(&keyboard->core, &result);
+ 	if (ret) {
+ 		titan2_keyboard_error_locked(keyboard, ret, &result);
+ 	} else {
+ 		titan2_keyboard_reconcile_input_locked(keyboard);
++		if (result.wait == TITAN2_KEYBOARD_WAIT_IRQ)
++			titan2_keyboard_set_qos_locked(keyboard, false);
+ 		titan2_keyboard_schedule_locked(keyboard, result.wait);
+ 	}
+ unlock:
+@@ -232,11 +243,15 @@ static irqreturn_t titan2_keyboard_irq(int irq, void *context)
+ 	mutex_lock(&keyboard->lock);
+ 	if (!keyboard->scan_allowed || keyboard->stopping)
+ 		goto unlock;
++	titan2_keyboard_set_qos_locked(keyboard, true);
+ 	ret = titan2_keyboard_interrupt(&keyboard->core, &result);
+-	if (ret)
++	if (ret) {
+ 		titan2_keyboard_error_locked(keyboard, ret, &result);
+-	else
++	} else {
++		if (result.wait == TITAN2_KEYBOARD_WAIT_IRQ)
++			titan2_keyboard_set_qos_locked(keyboard, false);
+ 		titan2_keyboard_schedule_locked(keyboard, result.wait);
++	}
+ unlock:
+ 	mutex_unlock(&keyboard->lock);
+ 	return IRQ_HANDLED;
+@@ -286,8 +301,10 @@ static int titan2_keyboard_set_pause(struct titan2_keyboard_device *keyboard,
+ 		goto unlock;
+ 	}
+ 	was_active = keyboard->scan_allowed;
+-	if (pause)
++	if (pause) {
+ 		titan2_keyboard_disable_irq_locked(keyboard);
++		titan2_keyboard_set_qos_locked(keyboard, false);
++	}
+ 	ret = titan2_keyboard_pause(&keyboard->core, display, pause, &result);
+ 	/* A latched fault is safe to suspend past only when cleanup confirmed the
+ 	 * chip's reset is asserted. If reset cleanup failed, hardware state is
+@@ -355,12 +372,17 @@ static void titan2_keyboard_stop_action(void *context)
+ 	mutex_lock(&keyboard->lock);
+ 	keyboard->stopping = true;
+ 	titan2_keyboard_disable_irq_locked(keyboard);
++	titan2_keyboard_set_qos_locked(keyboard, false);
+ 	mutex_unlock(&keyboard->lock);
+ 	titan2_keyboard_drain(keyboard);
+ 	mutex_lock(&keyboard->lock);
+ 	ret = titan2_keyboard_stop(&keyboard->core, &result);
+ 	if (ret)
+ 		dev_err(&keyboard->client->dev, "keyboard terminal cleanup: %d\n", ret);
++	if (keyboard->latency_qos_added) {
++		keyboard->latency_qos_added = false;
++		cpu_latency_qos_remove_request(&keyboard->latency_qos);
++	}
+ 	mutex_unlock(&keyboard->lock);
+ 	mutex_unlock(&keyboard->transition_lock);
+ 	mutex_unlock(&keyboard->stop_lock);
+@@ -379,11 +401,13 @@ static int titan2_keyboard_board(struct i2c_client *client)
+ 	if (client->addr != 0x58 || !controller ||
+ 	    !titan2_node_is_at_path(controller->of_node, "/soc/i2c@11e01000"))
+ 		return -ENODEV;
+-	node = of_find_node_by_path(TITAN2_KEYBOARD_NODE);
+-	if (!node)
+-		return -ENODEV;
+-	device_set_node(&client->dev, of_fwnode_handle(node));
+-	of_node_put(node);
++	if (!client->dev.of_node) {
++		node = of_find_node_by_path(TITAN2_KEYBOARD_NODE);
++		if (!node)
++			return -ENODEV;
++		device_set_node(&client->dev, of_fwnode_handle(node));
++		of_node_put(node);
++	}
+ 	return 0;
+ }
+ 
+@@ -426,6 +450,8 @@ static int titan2_keyboard_probe(struct i2c_client *client)
+ 	keyboard->input->id.bustype = BUS_I2C;
+ 	keyboard->input->id.vendor = 0x2533;
+ 	keyboard->input->id.product = 0x2533;
++	/* Select Titan 2 Elite (A72) or non-Elite (A71) matrix before caps. */
++	titan2_matrix_set_a72(a72_keymap);
+ 	/* The input core owns repeat timing; matrix polls report edges only. */
+ 	__set_bit(EV_REP, keyboard->input->evbit);
+ 	for (input = 0; input < TITAN2_MATRIX_INPUTS; ++input)
+@@ -462,6 +488,8 @@ static int titan2_keyboard_probe(struct i2c_client *client)
+ 	/* Registered last: this drains activity while input/IRQ/GPIO/supply still
+ 	 * exist. Probe failures also invoke it before any devres is released.
+ 	 */
++	cpu_latency_qos_add_request(&keyboard->latency_qos, PM_QOS_DEFAULT_VALUE);
++	keyboard->latency_qos_added = true;
+ 	ret = devm_add_action_or_reset(&client->dev, titan2_keyboard_stop_action, keyboard);
+ 	if (ret)
+ 		return ret;
+@@ -478,6 +506,12 @@ static int titan2_keyboard_probe(struct i2c_client *client)
+ 	ret = titan2_keyboard_activate_locked(keyboard);
+ 	mutex_unlock(&keyboard->lock);
+ 	mutex_unlock(&keyboard->transition_lock);
++	if (!ret)
++		dev_info(&client->dev,
++			 "TitanKey ready (keymap=%s, poll_us=%u, irq_delay_us=%u, pm_qos_us=40)\n",
++			 titan2_matrix_is_a72() ? "A72" : "A71",
++			 clamp_t(unsigned int, poll_us, 1000U, 50000U),
++			 clamp_t(unsigned int, irq_delay_us, 0U, 20000U));
+ 	return ret;
+ }
+ 
+@@ -510,6 +544,12 @@ static const struct dev_pm_ops titan2_keyboard_pm = {
+ 	.restore = titan2_keyboard_resume,
+ };
+ 
++static const struct of_device_id titan2_keyboard_of_match[] = {
++	{ .compatible = "awinic,aw9523b" },
++	{}
++};
++MODULE_DEVICE_TABLE(of, titan2_keyboard_of_match);
++
+ static const struct i2c_device_id titan2_keyboard_id[] = {
+ 	{"titan2-aw9523"},
+ 	{}
+@@ -521,6 +561,7 @@ static struct i2c_driver titan2_keyboard_driver = {
+ 	.shutdown = titan2_keyboard_shutdown,
+ 	.driver = {
+ 		.name = "titan2-keyboard",
++		.of_match_table = titan2_keyboard_of_match,
+ 		.dev_groups = titan2_keyboard_groups,
+ 		.pm = &titan2_keyboard_pm,
+ 	},
 diff --git a/platform-driver/native-keyboard-dev/keyboard/test_matrix_a72.c b/platform-driver/native-keyboard-dev/keyboard/test_matrix_a72.c
 new file mode 100644
 index 0000000..27c3aed
@@ -336,144 +648,3 @@ index 0000000..27c3aed
 +	puts("test_matrix_a72: ALL 4 CASES PASSED");
 +	return 0;
 +}
-diff --git a/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c b/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
-index 94cbe71..46c7cbd 100644
---- a/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
-+++ b/platform-driver/native-keyboard-dev/keyboard/titan2-keyboard.c
-@@ -14,6 +14,7 @@
- #include <linux/interrupt.h>
- #include <linux/kstrtox.h>
- #include <linux/module.h>
-+#include <linux/moduleparam.h>
- #include <linux/mutex.h>
- #include <linux/of.h>
- #include <linux/pm.h>
-@@ -27,6 +28,14 @@
- #define TITAN2_KEYBOARD_TAP_MS 300
- #define TITAN2_KEYBOARD_CHORD_MS 150
- 
-+static bool a72_keymap = true;
-+module_param(a72_keymap, bool, 0644);
-+MODULE_PARM_DESC(a72_keymap, "Use Titan 2 Elite A72 keymap (default: true; false = A71 fallback)");
-+
-+static bool debug_keys;
-+module_param(debug_keys, bool, 0644);
-+MODULE_PARM_DESC(debug_keys, "Log keycode/value events via dev_info_ratelimited");
-+
- struct titan2_keyboard_device {
- 	struct i2c_client *client;
- 	struct input_dev *input;
-@@ -93,49 +102,15 @@ static void titan2_keyboard_delay(void *context, unsigned int microseconds)
- 	usleep_range(microseconds, microseconds + 100);
- }
- 
--static void titan2_keyboard_click(struct input_dev *input, unsigned int key)
--{
--	input_event(input, EV_KEY, key, 1);
--	input_event(input, EV_SYN, SYN_REPORT, 0);
--	input_event(input, EV_KEY, key, 0);
--	input_event(input, EV_SYN, SYN_REPORT, 0);
--}
--
--/*
-- * Lomiri has no recent-apps or home key, only chords. Recent is Super and Fn is Alt, so holding
-- * them still works for the launcher and for chords. A short tap with no other key gives what the
-- * key means on stock: Recent opens the app spread (Super+W), Fn opens the app drawer (Super+A).
-- */
- static void titan2_keyboard_event(void *context, unsigned int type,
- 				  unsigned int code, int value)
- {
- 	struct titan2_keyboard_device *keyboard = context;
--	struct input_dev *input = keyboard->input;
--	bool tap = false;
--
--	if (type == EV_KEY && value) {
--		keyboard->tap_key = code == KEY_LEFTMETA || code == KEY_LEFTALT ? code : 0;
--		keyboard->tap_deadline = jiffies + msecs_to_jiffies(TITAN2_KEYBOARD_TAP_MS);
--	} else if (type == EV_KEY) {
--		tap = code == keyboard->tap_key && time_before(jiffies, keyboard->tap_deadline);
--		keyboard->tap_key = 0;
--	}
--	/* Super is still down here, so this is the chord. */
--	if (tap && code == KEY_LEFTMETA)
--		titan2_keyboard_click(input, KEY_W);
--	input_event(input, type, code, value);
--	if (tap && code == KEY_LEFTALT) {
--		input_event(input, EV_SYN, SYN_REPORT, 0);
--		input_event(input, EV_KEY, KEY_LEFTMETA, 1);
--		input_event(input, EV_SYN, SYN_REPORT, 0);
--		titan2_keyboard_click(input, KEY_A);
--		/*
--		 * The launcher opens its drawer on a timer, and releasing Super
--		 * earlier cancels it.
--		 */
--		msleep(TITAN2_KEYBOARD_CHORD_MS);
--		input_event(input, EV_KEY, KEY_LEFTMETA, 0);
--	}
-+
-+	if (debug_keys && type == EV_KEY)
-+		dev_info_ratelimited(&keyboard->client->dev,
-+				     "key code=%u val=%d\n", code, value);
-+	input_event(keyboard->input, type, code, value);
- }
- 
- /* Linux input PM/reset can release its key bitmap independently of our
-@@ -379,11 +354,13 @@ static int titan2_keyboard_board(struct i2c_client *client)
- 	if (client->addr != 0x58 || !controller ||
- 	    !titan2_node_is_at_path(controller->of_node, "/soc/i2c@11e01000"))
- 		return -ENODEV;
--	node = of_find_node_by_path(TITAN2_KEYBOARD_NODE);
--	if (!node)
--		return -ENODEV;
--	device_set_node(&client->dev, of_fwnode_handle(node));
--	of_node_put(node);
-+	if (!client->dev.of_node) {
-+		node = of_find_node_by_path(TITAN2_KEYBOARD_NODE);
-+		if (!node)
-+			return -ENODEV;
-+		device_set_node(&client->dev, of_fwnode_handle(node));
-+		of_node_put(node);
-+	}
- 	return 0;
- }
- 
-@@ -426,6 +403,8 @@ static int titan2_keyboard_probe(struct i2c_client *client)
- 	keyboard->input->id.bustype = BUS_I2C;
- 	keyboard->input->id.vendor = 0x2533;
- 	keyboard->input->id.product = 0x2533;
-+	/* Select Titan 2 Elite (A72) or non-Elite (A71) matrix before caps. */
-+	titan2_matrix_set_a72(a72_keymap);
- 	/* The input core owns repeat timing; matrix polls report edges only. */
- 	__set_bit(EV_REP, keyboard->input->evbit);
- 	for (input = 0; input < TITAN2_MATRIX_INPUTS; ++input)
-@@ -478,6 +457,9 @@ static int titan2_keyboard_probe(struct i2c_client *client)
- 	ret = titan2_keyboard_activate_locked(keyboard);
- 	mutex_unlock(&keyboard->lock);
- 	mutex_unlock(&keyboard->transition_lock);
-+	if (!ret)
-+		dev_info(&client->dev, "TitanKey ready (keymap=%s)\n",
-+			 titan2_matrix_is_a72() ? "A72" : "A71");
- 	return ret;
- }
- 
-@@ -510,6 +492,12 @@ static const struct dev_pm_ops titan2_keyboard_pm = {
- 	.restore = titan2_keyboard_resume,
- };
- 
-+static const struct of_device_id titan2_keyboard_of_match[] = {
-+	{ .compatible = "awinic,aw9523b" },
-+	{}
-+};
-+MODULE_DEVICE_TABLE(of, titan2_keyboard_of_match);
-+
- static const struct i2c_device_id titan2_keyboard_id[] = {
- 	{"titan2-aw9523"},
- 	{}
-@@ -521,6 +509,7 @@ static struct i2c_driver titan2_keyboard_driver = {
- 	.shutdown = titan2_keyboard_shutdown,
- 	.driver = {
- 		.name = "titan2-keyboard",
-+		.of_match_table = titan2_keyboard_of_match,
- 		.dev_groups = titan2_keyboard_groups,
- 		.pm = &titan2_keyboard_pm,
- 	},

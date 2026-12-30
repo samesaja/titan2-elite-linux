@@ -64,6 +64,8 @@ cp "$DRV/titan2-elite-touchpad/titan2-elite-touchpad.ko" "$ROOTFS/lib/modules/ti
 cp "$DRV/titan2-elite-ft3383/titan2-elite-ft3383.ko" "$ROOTFS/lib/modules/titan2-elite/"
 cp "$KBD_KO" "$ROOTFS/lib/modules/titan2-elite/"
 cp "$DRV/t2e-touch-rail-vtp/t2e-touch-rail-vtp.ko" "$ROOTFS/lib/modules/titan2-elite/"
+mkdir -p "$ROOTFS/usr/share/X11/xkb/symbols"
+cp "$BASE/configs/xkb-symbols-titan2elite" "$ROOTFS/usr/share/X11/xkb/symbols/titan2elite"
 
 cp "$BASE/out/t2e-reboot-bootloader" "$ROOTFS/usr/local/bin/t2e-reboot-bootloader"
 cp "$BASE/out/t2e-display-test" "$ROOTFS/usr/local/bin/t2e-display-test"
@@ -83,9 +85,11 @@ EOF
 
 mkdir -p "$ROOTFS/etc/udev/rules.d"
 cat > "$ROOTFS/etc/udev/rules.d/10-t2e-ufs-readonly.rules" << EOF
-# Keep all UFS LUNs & partitions strictly read-only in RAM Stage 3B
+# Keep all UFS LUNs & partitions strictly read-only in RAM Stage 3C
 SUBSYSTEM=="block", KERNEL=="sd*", RUN+="$BLOCKDEV_BIN --setro /dev/%k"
 EOF
+
+cp "$BASE/configs/90-titan2-elite-input.rules" "$ROOTFS/etc/udev/rules.d/90-titan2-elite-input.rules"
 
 mkdir -p "$ROOTFS/etc/ssh/sshd_config.d"
 cat > "$ROOTFS/etc/ssh/sshd_config.d/99-t2e.conf" << "EOF"
@@ -129,6 +133,9 @@ path=/usr/bin/weston-terminal
 [terminal]
 font=DejaVu Sans Mono
 font-size=12
+
+[keyboard]
+keymap_layout=titan2elite
 EOF
 
 echo "=== Chroot setup: users, passwords, SSH host keys ==="
@@ -170,6 +177,11 @@ fi
 /usr/local/bin/busybox-rescue rmmod t2e_touch_rail_vtp 2>/dev/null || true
 /usr/local/bin/busybox-rescue insmod "\$MODDIR/titan2-elite-ft3383.ko" 2>/dev/null || true
 
+# Keep MT6878 mcusysoff-l (state3) and system-vcore (state4) disabled so TitanKey I2C6/IRQ wakes cleanly
+for f in /sys/devices/system/cpu/cpu*/cpuidle/state[34]/disable; do
+  [ -w "\$f" ] && echo 1 > "\$f" || true
+done
+
 udevadm trigger --subsystem-match=drm --subsystem-match=input || true
 udevadm settle --timeout=5 || true
 EOF
@@ -208,11 +220,7 @@ for i in $(seq 1 30); do
         export XDG_RUNTIME_DIR="$d"
         export WAYLAND_DISPLAY="$s"
         sleep 1
-        if [ -x /usr/bin/foot ]; then
-          exec /usr/bin/foot -T "Titan 2 Elite - postmarketOS Edge" -e /usr/local/bin/t2e-welcome-shell.sh
-        else
-          exec /usr/bin/weston-terminal
-        fi
+        exec /usr/bin/weston-terminal
       fi
     done
   done

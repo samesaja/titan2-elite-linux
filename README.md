@@ -18,11 +18,11 @@ This repository contains **source code and patches only**. No proprietary firmwa
 | I2C / SPI Buses | **LIVE (Stage 3B)** | 13 I2C buses + SPI controllers (`spi1.0`, `spi3.0` fixed 2 MHz clock) |
 | Touch Rail (`MT6369 VTP`) | **LIVE (Stage 3B)** | SPMI PMIF helper enables 2.8 V (`vosel 0x04 -> 0x09`) |
 | UFS 256 GiB + 77 GPT | **LIVE RO (Stage 3B)** | `sda`/`sdb`/`sdc` forced `ro=1` (0% UFS writes) |
-| `systemd 263` + `OpenSSH` + `Weston 16` | **LIVE (Stage 3B)** | postmarketOS Edge (`Nura edge`), Pixman DRM, `foot 1.29` |
-| Volume Keys (`gpio-keys`) | **LIVE (Stage 3B)** | `mt-eint 54/55` tagged as Keyboard |
-| Physical QWERTY (`TitanKey`, AW9523B) | **BUILT & HOST-TESTED (Stage 3C)** | `A72map` default (`a72_keymap=1`, `A71` fallback), `test_matrix_a72` 4/4 ASan/UBSan; pending live HW verification |
-| Front Touchscreen (`FT3383`, SPI3) | **BUILT & HOST-TESTED (Stage 3C)** | `pv2` 8-byte decoder (`buf+4`, 84B) + stock 180° flip (`invert_x/y=1`, `swap_xy=0`), `test_ft3383` 9/9 ASan/UBSan; pending live HW verification |
-| Keyboard Touchpad (`CST76xx`, I2C2) | **BUILT & HOST-TESTED (Stage 3C)** | Stock 5-byte layout + `INPUT_MT_POINTER` + `BTN_LEFT` + res `15 units/mm`, `test_cst76xx` 9/9 ASan/UBSan; pending live HW verification |
+| `systemd 263` + `OpenSSH` + `Weston 16` | **LIVE (Stage 3C)** | postmarketOS Edge (`Nura edge`), Pixman DRM, `weston-terminal` (stable at `scale=2`) |
+| Volume Keys (`gpio-keys`) | **LIVE (Stage 3C)** | `mt-eint 54/55` tagged as Keyboard |
+| Physical QWERTY (`TitanKey`, AW9523B) | **LIVE (Stage 3C)** | `A72map` default (`a72_keymap=1`, `A71` fallback), `poll_us=10000`, `irq_delay_us=1000`, `pm_qos_us=40`, `titan2elite` XKB (`Alt` numbers/symbols + `Shift+Alt` shell symbols, 8/8 `libxkbcommon` tests) |
+| Front Touchscreen (`FT3383`, SPI3) | **LIVE (Stage 3C)** | Chip ID `0x5572`, `pv2` 8-byte decoder (`buf+4`, 84B) + stock 180° flip (`invert_x/y=1`, `swap_xy=0`), `test_ft3383` 9/9 ASan/UBSan |
+| Keyboard Touchpad (`CST76xx`, I2C2) | **LIVE (Stage 3C)** | Stock 5-byte layout + `INPUT_MT_POINTER` + `BTN_LEFT` + res `15 units/mm`, `libinput` DWT paired with `TitanKey`, `test_cst76xx` 9/9 ASan/UBSan |
 | Wi-Fi / BT / Audio / Battery (`MT6375`) / Mali GPU 3D / Camera / Modem | **PENDING** | Stage 4+ |
 | Persistent UFS Dual-Boot | **PENDING** | Deferred until input and core peripherals mature |
 
@@ -45,14 +45,23 @@ This repository contains **source code and patches only**. No proprietary firmwa
 - `drivers/` — out-of-tree kernel modules (`titan2-elite-lk-kms`, `titan2-elite-ft3383`, `titan2-elite-touchpad`, `t2e-touch-rail-vtp`, and `titan2-elite-dropin` build wrapper).
 - `tools/` — static ARM64 `t2e-reboot-bootloader` and DRM `t2e_display_test`.
 - `scripts/` — initramfs builder, postmarketOS Edge Weston rootfs builder, and `bootimg` v4 packer (all path/password values parameterized via environment variables).
-- `configs/` — minimal Kconfig fragment (`titan2-elite-pmos.fragment`).
+- `configs/` — minimal Kconfig fragment (`titan2-elite-pmos.fragment`), `xkb-symbols-titan2elite`, and `90-titan2-elite-input.rules` (Disable-While-Typing group).
+- `tests/` — `libxkbcommon` unit tests for `titan2elite` XKB symbols (`test_xkb_titan2elite.py`).
 - `docs/SAFETY.md` — flashing safety rules and 1-command restore procedure.
+
+## Key Hardware Notes (Stage 3C)
+
+- **MT6878 Deep Idle (`mcusysoff-l` / `system-vcore`) vs `TitanKey` I2C6:** With `cpuidle` `state3` (`mcusysoff-l`) and `state4` (`system-vcore`) enabled on mainline `7.2.0`, `TitanKey` (`6-0058`, `mt-eint 12`) stalls 300–400 ms and drops keys when the touchscreen is idle. Adding `cpu_latency_qos(40 us)` around active IRQ/scan cycles (matching stock `aw9523_key.ko`) and disabling `state3`/`state4` in `t2e-hw-init.sh` yields crisp, zero-drop typing.
+- **`titan2elite` XKB Symbols (`Alt` Numbers & Shell Symbols):** Physical `Alt` (`<LALT>`, evdev `56`) is remapped to `ISO_Level3_Latch` (`Mod5`) and detached from `Mod1` so terminals never see `ESC`-prefixed chords when typing digits (`Q..P` -> `0123()_-+@`, `A..L` -> `*456/:#'"`, `Z..M` -> `789?!,.`). `Shift+Alt` provides Level 4 shell symbols (`~` `` ` `` `=$[]{}|\%^&;<>`). Physical `FUNC3` (`<RALT>`, evdev `100`) exposes standard `Alt_L` (`Mod1`).
+- **Disable-While-Typing (DWT):** Because `CST76xx` sits directly under the physical QWERTY keycaps, `configs/90-titan2-elite-input.rules` pairs `TitanKey` and `titan2-elite-touchpad` into `LIBINPUT_DEVICE_GROUP="titan2-elite-kb"`.
+- **Weston `scale=2`:** `foot 1.29` crashes on Weston 16 with `surface size (9x16) was not an integer multiple of scale (2)`; `t2e-weston-welcome.sh` launches `weston-terminal` instead.
 
 ## Host Unit Tests (No Cross-Compiler Required)
 
 ```bash
 make -C drivers/titan2-elite-ft3383 test
 make -C drivers/titan2-elite-touchpad test
+python3 tests/test_xkb_titan2elite.py -v
 ```
 
 Both compile with `-fsanitize=address,undefined -Wall -Wextra -Werror`.

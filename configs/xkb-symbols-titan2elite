@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Unihertz Titan 2 Elite (A72) physical QWERTY XKB symbols.
+// Level 3 (physical Alt, evdev 56 / <LALT>) matches the stock TitanKey.kcm legends
+// printed on the Titan 2 Elite keycaps.
+// Level 4 (Shift + Alt) provides common Linux shell/coding symbols not printed on keycaps.
+// <LALT> is detached from Mod1 by replacing Alt_L with ISO_Level3_Latch (Mod5), preventing
+// terminals from receiving ESC-prefixed Alt chords while typing digits and punctuation.
+// <RALT> (evdev 100 / physical FUNC3) exposes standard Alt_L (Mod1).
+
+default partial alphanumeric_keys modifier_keys
+xkb_symbols "basic" {
+    include "us(basic)"
+    name[Group1] = "English (Titan 2 Elite)";
+
+    key <LFSH> { [ ISO_Level2_Latch ], type[Group1] = "ONE_LEVEL" };
+    key <RTSH> { [ ISO_Level2_Latch ], type[Group1] = "ONE_LEVEL" };
+    modifier_map Shift { <LFSH>, <RTSH> };
+
+    key <LALT> { [ ISO_Level3_Latch ], type[Group1] = "ONE_LEVEL" };
+    modifier_map Mod5 { <LALT> };
+
+    key <RALT> { [ Alt_L ], type[Group1] = "ONE_LEVEL" };
+    modifier_map Mod1 { <RALT> };
+
+    key <AD01> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ q, Q, 0, asciitilde ] };
+    key <AD02> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ w, W, 1, grave ] };
+    key <AD03> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ e, E, 2, equal ] };
+    key <AD04> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ r, R, 3, dollar ] };
+    key <AD05> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ t, T, parenleft, bracketleft ] };
+    key <AD06> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ y, Y, parenright, bracketright ] };
+    key <AD07> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ u, U, underscore, braceleft ] };
+    key <AD08> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ i, I, minus, braceright ] };
+    key <AD09> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ o, O, plus, bar ] };
+    key <AD10> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ p, P, at, backslash ] };
+
+    key <AC01> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ a, A, asterisk, percent ] };
+    key <AC02> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ s, S, 4, asciicircum ] };
+    key <AC03> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ d, D, 5, ampersand ] };
+    key <AC04> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ f, F, 6, semicolon ] };
+    key <AC05> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ g, G, slash, backslash ] };
+    key <AC06> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ h, H, colon, semicolon ] };
+    key <AC07> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ j, J, numbersign, dollar ] };
+    key <AC08> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ k, K, apostrophe, grave ] };
+    key <AC09> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ l, L, quotedbl, asciitilde ] };
+
+    key <AB01> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ z, Z, 7, less ] };
+    key <AB02> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ x, X, 8, greater ] };
+    key <AB03> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ c, C, 9, equal ] };
+    key <AB04> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ v, V, question, bar ] };
+    key <AB05> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ b, B, exclam, exclam ] };
+    key <AB06> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ n, N, comma, less ] };
+    key <AB07> { type[Group1] = "FOUR_LEVEL_ALPHABETIC", [ m, M, period, greater ] };
+};

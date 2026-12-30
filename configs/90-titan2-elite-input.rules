@@ -1,0 +1,2 @@
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="TitanKey", ENV{ID_INPUT_KEYBOARD}="1", ENV{LIBINPUT_DEVICE_GROUP}="titan2-elite-kb"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="titan2-elite-touchpad", ENV{ID_INPUT_TOUCHPAD}="1", ENV{LIBINPUT_DEVICE_GROUP}="titan2-elite-kb"

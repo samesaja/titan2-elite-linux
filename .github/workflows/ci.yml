@@ -16,6 +16,12 @@ jobs:
           make -C drivers/titan2-elite-ft3383 test
           make -C drivers/titan2-elite-touchpad test
 
+      - name: Verify Titan 2 Elite XKB keymap (libxkbcommon)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon0 xkb-data
+          python3 tests/test_xkb_titan2elite.py -v
+
       - name: Check shell and Python script syntax
         run: |
           sh -n scripts/build_initramfs.sh
